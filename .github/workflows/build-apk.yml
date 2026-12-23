@@ -1,0 +1,71 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+
+      - name: Prepare game (offline)
+        run: |
+          mkdir game app
+          unzip -q "$(ls *.zip | head -n1)" -d game
+          SRC="$(dirname "$(find game -name index.html | head -n1)")"
+          cp -r "$SRC" app/www
+          curl -fL https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js -o app/www/js/three.min.js
+          sed -i 's#https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js#js/three.min.js#' app/www/index.html
+          sed -i "/serviceWorker/d" app/www/index.html
+          rm -f app/www/sw.js app/www/_headers
+          if [ -f cover.jpg ]; then cp -f cover.jpg app/www/loading.jpg; fi
+
+      - name: Create Android project
+        working-directory: app
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          echo '{"appId":"com.jaber.delivery","appName":"دليفري عم جابر","webDir":"www"}' > capacitor.config.json
+          npx cap add android
+
+      - name: Landscape, fullscreen and icon
+        working-directory: app/android/app/src/main
+        run: |
+          sed -i 's#<activity#<activity android:screenOrientation="sensorLandscape"#' AndroidManifest.xml
+          cat > java/com/jaber/delivery/MainActivity.java <<'JAVA'
+          package com.jaber.delivery;
+          import android.view.View;
+          import com.getcapacitor.BridgeActivity;
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onWindowFocusChanged(boolean hasFocus) {
+              super.onWindowFocusChanged(hasFocus);
+              if (hasFocus) getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+          }
+          JAVA
+          rm -rf res/mipmap-anydpi-v26
+          ICON="$GITHUB_WORKSPACE/app/www/icon-192.png"
+          EXT=png
+          for e in png jpg; do
+            if [ -f "$GITHUB_WORKSPACE/icon.$e" ]; then ICON="$GITHUB_WORKSPACE/icon.$e"; EXT=$e; fi
+          done
+          for d in res/mipmap-*; do
+            rm -f "$d"/ic_launcher.png "$d"/ic_launcher_round.png
+            cp "$ICON" "$d/ic_launcher.$EXT"
+            cp "$ICON" "$d/ic_launcher_round.$EXT"
+          done
+
+      - name: Build
+        working-directory: app/android
+        run: ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jaber-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
